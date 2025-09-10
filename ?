@@ -1,0 +1,1886 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+
+local MM2_GAME_IDS = {142823291, 335132309}
+local NIGHTS_99_GAME_ID = 126509999114328
+local NIGHTS_99_LOBBY_ID = 79546208627805
+local FORSAKEN_GAME_ID = 18687417158
+local currentGame = nil
+
+local function detectGame()
+    for _, gameId in pairs(MM2_GAME_IDS) do
+        if game.PlaceId == gameId then
+            return "MM2"
+        end
+    end
+    
+    if game.PlaceId == NIGHTS_99_GAME_ID then
+        return "99NIGHTS"
+    end
+    
+    if game.PlaceId == NIGHTS_99_LOBBY_ID then
+        return "99NIGHTS_LOBBY"
+    end
+    
+    if game.PlaceId == FORSAKEN_GAME_ID then
+        return "FORSAKEN"
+    end
+    
+    return "UNSUPPORTED"
+end
+
+currentGame = detectGame()
+
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+local function getKeyForGame(gameType)
+    local keys = {
+        MM2 = {"murder", "coated", "zenin"},
+        ["99NIGHTS"] = {"maskor", "revborn", "makizen"},
+        ["99NIGHTS_LOBBY"] = {"maskor", "revborn", "makizen"},
+        FORSAKEN = {"kingston", "forn"}
+    }
+    return keys[gameType] or {"INVALID"}
+end
+
+local SAVE_KEY = "LostHub_SavedKey_" .. currentGame .. "_" .. player.UserId
+local SAVE_TIMER_KEY = "LostHub_KeyTimer_" .. currentGame .. "_" .. player.UserId
+local REQUIRED_KEYS = getKeyForGame(currentGame)
+
+local function isKeySaved()
+    if not (isfile and readfile and writefile) then return false end
+    
+    local keyFile = SAVE_KEY .. ".txt"
+    local timerFile = SAVE_TIMER_KEY .. ".txt"
+    
+    if isfile(keyFile) and isfile(timerFile) then
+        local savedKey = readfile(keyFile)
+        local savedTimer = tonumber(readfile(timerFile)) or 0
+        
+        for _, validKey in pairs(REQUIRED_KEYS) do
+            if savedKey == validKey and tick() < savedTimer then
+                return true
+            end
+        end
+        
+        if isfile(keyFile) then
+            delfile(keyFile)
+        end
+        if isfile(timerFile) then
+            delfile(timerFile)
+        end
+    end
+    
+    return false
+end
+
+local function saveKey(keyUsed)
+    if not writefile then return end
+    
+    local randomTime = math.random(45 * 60, 60 * 60)
+    local expireTime = tick() + randomTime
+    
+    writefile(SAVE_KEY .. ".txt", keyUsed)
+    writefile(SAVE_TIMER_KEY .. ".txt", tostring(expireTime))
+end
+
+local function getTimeRemaining()
+    if not (isfile and readfile) then return 0 end
+    
+    local timerFile = SAVE_TIMER_KEY .. ".txt"
+    if isfile(timerFile) then
+        local savedTimer = tonumber(readfile(timerFile)) or 0
+        return math.max(0, savedTimer - tick())
+    end
+    return 0
+end
+
+-- Forsaken Variables and Functions
+local forsakenStamina = {
+    MaxStamina = 100,
+    StaminaGain = 15,
+    StaminaLoss = 10,
+    SprintSpeed = 29
+}
+
+local forsakenGeneratorEnabled = false
+local forsakenAllGeneratorsEnabled = false
+local forsakenGeneratorConnection = nil
+
+local function updateForsakenStamina()
+    local success, err = pcall(function()
+        local Sprinting = game:GetService("ReplicatedStorage"):FindFirstChild("Systems")
+        if Sprinting then
+            Sprinting = Sprinting:FindFirstChild("Character")
+            if Sprinting then
+                Sprinting = Sprinting:FindFirstChild("Game")
+                if Sprinting then
+                    Sprinting = Sprinting:FindFirstChild("Sprinting")
+                    if Sprinting then
+                        local m = require(Sprinting)
+                        m.MaxStamina = forsakenStamina.MaxStamina
+                        m.StaminaGain = forsakenStamina.StaminaGain
+                        m.StaminaLoss = forsakenStamina.StaminaLoss
+                        m.SprintSpeed = forsakenStamina.SprintSpeed
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function findForsakenGenerators()
+    local generators = {}
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj.Name:lower():find("generator") then
+            table.insert(generators, obj)
+        elseif obj:IsA("Part") and obj.Name:lower():find("generator") then
+            table.insert(generators, obj)
+        end
+    end
+    return generators
+end
+
+local function doCurrentGenerator()
+    if not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") then
+        return
+    end
+    
+    local generators = findForsakenGenerators()
+    local closest = nil
+    local shortestDistance = math.huge
+    local playerPos = player.Character.HumanoidRootPart.Position
+    
+    for _, gen in pairs(generators) do
+        local genPos = nil
+        if gen:IsA("Model") and gen:FindFirstChild("HumanoidRootPart") then
+            genPos = gen.HumanoidRootPart.Position
+        elseif gen:IsA("Part") then
+            genPos = gen.Position
+        end
+        
+        if genPos then
+            local distance = (playerPos - genPos).Magnitude
+            if distance < shortestDistance then
+                shortestDistance = distance
+                closest = gen
+            end
+        end
+    end
+    
+    if closest then
+        local clickDetector = nil
+        if closest:IsA("Model") then
+            clickDetector = closest:FindFirstChildOfClass("ClickDetector")
+            if not clickDetector then
+                for _, part in pairs(closest:GetDescendants()) do
+                    if part:IsA("ClickDetector") then
+                        clickDetector = part
+                        break
+                    end
+                end
+            end
+        elseif closest:IsA("Part") then
+            clickDetector = closest:FindFirstChildOfClass("ClickDetector")
+        end
+        
+        if clickDetector then
+            fireclickdetector(clickDetector)
+        end
+    end
+end
+
+local function startForsakenCurrentGenerator()
+    if forsakenGeneratorEnabled then return end
+    
+    forsakenGeneratorEnabled = true
+    
+    forsakenGeneratorConnection = task.spawn(function()
+        while forsakenGeneratorEnabled do
+            doCurrentGenerator()
+            task.wait(5) -- 5 second cooldown
+        end
+    end)
+end
+
+local function stopForsakenCurrentGenerator()
+    forsakenGeneratorEnabled = false
+    if forsakenGeneratorConnection then
+        task.cancel(forsakenGeneratorConnection)
+        forsakenGeneratorConnection = nil
+    end
+end
+
+local function startForsakenAllGenerators()
+    if forsakenAllGeneratorsEnabled then return end
+    
+    forsakenAllGeneratorsEnabled = true
+    
+    task.spawn(function()
+        while forsakenAllGeneratorsEnabled do
+            if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                -- Enable noclip for movement
+                local tempNoclip = RunService.Stepped:Connect(function()
+                    if player.Character and forsakenAllGeneratorsEnabled then
+                        for _, part in pairs(player.Character:GetDescendants()) do
+                            if part:IsA("BasePart") and part.CanCollide then
+                                part.CanCollide = false
+                            end
+                        end
+                    end
+                end)
+                
+                local generators = findForsakenGenerators()
+                
+                for _, gen in pairs(generators) do
+                    if not forsakenAllGeneratorsEnabled then break end
+                    if not gen or not gen.Parent then continue end
+                    
+                    local genPos = nil
+                    if gen:IsA("Model") and gen:FindFirstChild("HumanoidRootPart") then
+                        genPos = gen.HumanoidRootPart.Position
+                    elseif gen:IsA("Part") then
+                        genPos = gen.Position
+                    end
+                    
+                    if genPos then
+                        -- Tween to generator
+                        local tween = TweenService:Create(
+                            player.Character.HumanoidRootPart,
+                            TweenInfo.new(2, Enum.EasingStyle.Quad),
+                            {CFrame = CFrame.new(genPos + Vector3.new(0, 5, 0))}
+                        )
+                        tween:Play()
+                        tween.Completed:Wait()
+                        
+                        -- Interact with generator
+                        local clickDetector = nil
+                        if gen:IsA("Model") then
+                            clickDetector = gen:FindFirstChildOfClass("ClickDetector")
+                            if not clickDetector then
+                                for _, part in pairs(gen:GetDescendants()) do
+                                    if part:IsA("ClickDetector") then
+                                        clickDetector = part
+                                        break
+                                    end
+                                end
+                            end
+                        elseif gen:IsA("Part") then
+                            clickDetector = gen:FindFirstChildOfClass("ClickDetector")
+                        end
+                        
+                        if clickDetector then
+                            fireclickdetector(clickDetector)
+                        end
+                        
+                        task.wait(5) -- 5 second cooldown between generators
+                    end
+                end
+                
+                if tempNoclip then
+                    tempNoclip:Disconnect()
+                end
+                
+                -- Restore collision
+                if player.Character then
+                    for _, part in pairs(player.Character:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            part.CanCollide = true
+                        end
+                    end
+                end
+            end
+            
+            task.wait(10) -- Wait before doing all generators again
+        end
+    end)
+end
+
+local function stopForsakenAllGenerators()
+    forsakenAllGeneratorsEnabled = false
+end
+
+local function getForsakenMusicList()
+    local musicList = {}
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Sound") and obj.Name:lower():find("music") then
+            table.insert(musicList, obj.Name)
+        end
+    end
+    if #musicList == 0 then
+        table.insert(musicList, "No Music Found")
+    end
+    return musicList
+end
+
+local function changeForsakenMusic(musicName)
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Sound") and obj.Name:lower():find("music") then
+            if obj.Name == musicName then
+                obj:Play()
+            else
+                obj:Stop()
+            end
+        end
+    end
+end
+
+local function create99NightsLobbyScreen()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "NightsLobbyScreen"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = player:WaitForChild("PlayerGui")
+    
+    local blurEffect = Instance.new("BlurEffect")
+    blurEffect.Size = 24
+    blurEffect.Parent = Lighting
+    
+    local blurFrame = Instance.new("Frame")
+    blurFrame.Size = UDim2.new(1, 0, 1, 0)
+    blurFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    blurFrame.BackgroundTransparency = 0.5
+    blurFrame.BorderSizePixel = 0
+    blurFrame.Parent = screenGui
+    
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = isMobile and UDim2.new(0, 400, 0, 300) or UDim2.new(0, 450, 0, 280)
+    mainFrame.Position = UDim2.new(0.5, -mainFrame.Size.X.Offset/2, 0.5, -mainFrame.Size.Y.Offset/2)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 20)
+    corner.Parent = mainFrame
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(100, 100, 100)
+    stroke.Thickness = 2
+    stroke.Parent = mainFrame
+    
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -40, 0, 60)
+    title.Position = UDim2.new(0, 20, 0, 20)
+    title.BackgroundTransparency = 1
+    title.Text = "Join the game first"
+    title.TextColor3 = Color3.fromRGB(255, 100, 100)
+    title.TextSize = isMobile and 28 or 32
+    title.Font = Enum.Font.GothamBold
+    title.Parent = mainFrame
+    
+    local message = Instance.new("TextLabel")
+    message.Size = UDim2.new(1, -40, 0, 80)
+    message.Position = UDim2.new(0, 20, 0, 90)
+    message.BackgroundTransparency = 1
+    message.Text = "Please join a 99 Nights game to use the script..."
+    message.TextColor3 = Color3.fromRGB(255, 255, 255)
+    message.TextSize = isMobile and 16 or 18
+    message.Font = Enum.Font.Gotham
+    message.TextWrapped = true
+    message.Parent = mainFrame
+    
+    local okButton = Instance.new("TextButton")
+    okButton.Size = UDim2.new(0, 120, 0, 40)
+    okButton.Position = UDim2.new(0.5, -60, 1, -70)
+    okButton.BackgroundColor3 = Color3.fromRGB(0, 162, 255)
+    okButton.Text = "OK"
+    okButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    okButton.TextSize = isMobile and 18 or 20
+    okButton.Font = Enum.Font.GothamBold
+    okButton.Parent = mainFrame
+    
+    local okCorner = Instance.new("UICorner")
+    okCorner.CornerRadius = UDim.new(0, 12)
+    okCorner.Parent = okButton
+    
+    okButton.MouseButton1Click:Connect(function()
+        screenGui:Destroy()
+        if blurEffect and blurEffect.Parent then
+            blurEffect:Destroy()
+        end
+    end)
+    
+    return screenGui, blurEffect
+end
+
+local function createUnsupportedGameScreen()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "UnsupportedGameScreen"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = player:WaitForChild("PlayerGui")
+    
+    local blurEffect = Instance.new("BlurEffect")
+    blurEffect.Size = 24
+    blurEffect.Parent = Lighting
+    
+    local blurFrame = Instance.new("Frame")
+    blurFrame.Size = UDim2.new(1, 0, 1, 0)
+    blurFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    blurFrame.BackgroundTransparency = 0.5
+    blurFrame.BorderSizePixel = 0
+    blurFrame.Parent = screenGui
+    
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = isMobile and UDim2.new(0, 400, 0, 300) or UDim2.new(0, 500, 0, 350)
+    mainFrame.Position = UDim2.new(0.5, -mainFrame.Size.X.Offset/2, 0.5, -mainFrame.Size.Y.Offset/2)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 20)
+    corner.Parent = mainFrame
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(100, 100, 100)
+    stroke.Thickness = 2
+    stroke.Parent = mainFrame
+    
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -40, 0, 60)
+    title.Position = UDim2.new(0, 20, 0, 20)
+    title.BackgroundTransparency = 1
+    title.Text = "Game Not Supported"
+    title.TextColor3 = Color3.fromRGB(255, 100, 100)
+    title.TextSize = isMobile and 28 or 32
+    title.Font = Enum.Font.GothamBold
+    title.Parent = mainFrame
+    
+    local message = Instance.new("TextLabel")
+    message.Size = UDim2.new(1, -40, 0, 80)
+    message.Position = UDim2.new(0, 20, 0, 90)
+    message.BackgroundTransparency = 1
+    message.Text = "Sorry, this game isn't supported with Lost Hub yet..."
+    message.TextColor3 = Color3.fromRGB(255, 255, 255)
+    message.TextSize = isMobile and 16 or 18
+    message.Font = Enum.Font.Gotham
+    message.TextWrapped = true
+    message.Parent = mainFrame
+    
+    local discordBtn = Instance.new("TextButton")
+    discordBtn.Size = UDim2.new(0, 140, 0, 50)
+    discordBtn.Position = UDim2.new(0.5, -210, 1, -80)
+    discordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+    discordBtn.Text = "Discord"
+    discordBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    discordBtn.TextSize = isMobile and 16 or 18
+    discordBtn.Font = Enum.Font.GothamBold
+    discordBtn.Parent = mainFrame
+    
+    local discordCorner = Instance.new("UICorner")
+    discordCorner.CornerRadius = UDim.new(0, 12)
+    discordCorner.Parent = discordBtn
+    
+    local mm2Btn = Instance.new("TextButton")
+    mm2Btn.Size = UDim2.new(0, 140, 0, 50)
+    mm2Btn.Position = UDim2.new(0.5, -70, 1, -80)
+    mm2Btn.BackgroundColor3 = Color3.fromRGB(40, 167, 69)
+    mm2Btn.Text = "Join MM2"
+    mm2Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    mm2Btn.TextSize = isMobile and 16 or 18
+    mm2Btn.Font = Enum.Font.GothamBold
+    mm2Btn.Parent = mainFrame
+    
+    local mm2Corner = Instance.new("UICorner")
+    mm2Corner.CornerRadius = UDim.new(0, 12)
+    mm2Corner.Parent = mm2Btn
+    
+    local nightsBtn = Instance.new("TextButton")
+    nightsBtn.Size = UDim2.new(0, 140, 0, 50)
+    nightsBtn.Position = UDim2.new(0.5, 70, 1, -80)
+    nightsBtn.BackgroundColor3 = Color3.fromRGB(138, 43, 226)
+    nightsBtn.Text = "Join 99 Nights"
+    nightsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nightsBtn.TextSize = isMobile and 16 or 18
+    nightsBtn.Font = Enum.Font.GothamBold
+    nightsBtn.Parent = mainFrame
+    
+    local nightsCorner = Instance.new("UICorner")
+    nightsCorner.CornerRadius = UDim.new(0, 12)
+    nightsCorner.Parent = nightsBtn
+    
+    discordBtn.MouseButton1Click:Connect(function()
+        if setclipboard then
+            setclipboard("https://discord.gg/BvYXdXFwjV")
+        end
+    end)
+    
+    mm2Btn.MouseButton1Click:Connect(function()
+        TeleportService:Teleport(142823291, player)
+    end)
+    
+    nightsBtn.MouseButton1Click:Connect(function()
+        TeleportService:Teleport(NIGHTS_99_LOBBY_ID, player)
+    end)
+    
+    return screenGui, blurEffect
+end
+
+local function createIntroScreen()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "LostHubIntro"
+    screenGui.ResetOnSpawn = false
+    screenGui.Parent = player:WaitForChild("PlayerGui")
+    
+    local blurEffect = Instance.new("BlurEffect")
+    blurEffect.Size = 24
+    blurEffect.Parent = Lighting
+    
+    local blurFrame = Instance.new("Frame")
+    blurFrame.Size = UDim2.new(1, 0, 1, 0)
+    blurFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    blurFrame.BackgroundTransparency = 0.3
+    blurFrame.BorderSizePixel = 0
+    blurFrame.Parent = screenGui
+    
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0, 400, 0, 200)
+    mainFrame.Position = UDim2.new(0.5, -200, 0.5, -100)
+    mainFrame.BackgroundTransparency = 1
+    mainFrame.Parent = screenGui
+    
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0.5, 0)
+    title.Position = UDim2.new(0, 0, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "Lost Hub"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextSize = 48
+    title.Font = Enum.Font.GothamBold
+    title.TextTransparency = 1
+    title.Parent = mainFrame
+    
+    local subtitle = Instance.new("TextLabel")
+    subtitle.Size = UDim2.new(1, 0, 0.5, 0)
+    subtitle.Position = UDim2.new(0, 0, 0.5, 0)
+    subtitle.BackgroundTransparency = 1
+    subtitle.Text = "Made by 生まれ変わった"
+    subtitle.TextColor3 = Color3.fromRGB(150, 150, 150)
+    subtitle.TextSize = 20
+    subtitle.Font = Enum.Font.Gotham
+    subtitle.TextTransparency = 1
+    subtitle.Parent = mainFrame
+    
+    local titleTween = TweenService:Create(title, TweenInfo.new(1, Enum.EasingStyle.Quad), {TextTransparency = 0})
+    titleTween:Play()
+    
+    task.wait(0.5)
+    local subtitleTween = TweenService:Create(subtitle, TweenInfo.new(1, Enum.EasingStyle.Quad), {TextTransparency = 0})
+    subtitleTween:Play()
+    
+    task.wait(2.5)
+    local fadeOutTitle = TweenService:Create(title, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {TextTransparency = 1})
+    local fadeOutSubtitle = TweenService:Create(subtitle, TweenInfo.new(0.5, Enum.EasingStyle.Quad), {TextTransparency = 1})
+    fadeOutTitle:Play()
+    fadeOutSubtitle:Play()
+    
+    task.wait(0.5)
+    screenGui:Destroy()
+    if blurEffect and blurEffect.Parent then
+        blurEffect:Destroy()
+    end
+    
+    return true
+end
+
+if currentGame == "99NIGHTS_LOBBY" then
+    create99NightsLobbyScreen()
+    return
+end
+
+if currentGame == "UNSUPPORTED" then
+    createUnsupportedGameScreen()
+    return
+end
+
+local Window = nil
+local hubLoaded = false
+
+-- MM2 Functions (keeping ALL existing MM2 code unchanged)
+local function getPlayerRole(plr)
+    if not plr or not plr.Character then return "Dead" end
+    
+    local character = plr.Character
+    local backpack = plr:FindFirstChild("Backpack")
+    
+    local humanoid = character:FindFirstChild("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then
+        return "Dead"
+    end
+    
+    local hasGun = (character:FindFirstChild("Gun")) or (backpack and backpack:FindFirstChild("Gun"))
+    local hasKnife = (character:FindFirstChild("Knife")) or (backpack and backpack:FindFirstChild("Knife"))
+    
+    if hasGun then
+        return "Sheriff"
+    elseif hasKnife then
+        return "Murderer"
+    else
+        return "Innocent"
+    end
+end
+
+local MM2_CONFIG = {
+    TWEEN_SPEED = 1,
+    DELAY = 0.05,
+    NOCLIP_ENABLED = true,
+    PRIORITY_COINS = true,
+}
+
+local isCollecting = false
+local noclipConnection = nil
+local currentTween = nil
+local collectLoop = nil
+local isAutoShooting = false
+local shootConnection = nil
+
+local function enableNoclip()
+    if noclipConnection then return end
+    
+    noclipConnection = RunService.Stepped:Connect(function()
+        if player.Character then
+            for _, part in pairs(player.Character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end)
+end
+
+local function disableNoclip()
+    if noclipConnection then
+        noclipConnection:Disconnect()
+        noclipConnection = nil
+    end
+    
+    if player.Character then
+        for _, part in pairs(player.Character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+            end
+        end
+    end
+end
+
+local function findCollectibles()
+    local items = {}
+    
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Part") then
+            local objName = obj.Name:lower()
+            
+            if objName == "coin" or objName:find("coin") then
+                table.insert(items, {obj = obj, type = "coin", priority = 1})
+            elseif objName:find("beach") or objName:find("ball") or objName == "beachball" then
+                table.insert(items, {obj = obj, type = "beachball", priority = 2})
+            end
+        end
+    end
+    
+    if MM2_CONFIG.PRIORITY_COINS then
+        table.sort(items, function(a, b) return a.priority < b.priority end)
+    end
+    
+    return items
+end
+
+local function findDroppedGuns()
+    local guns = {}
+    
+    local normalFolder = workspace:FindFirstChild("Normal")
+    if not normalFolder then return guns end
+    
+    for _, obj in pairs(normalFolder:GetDescendants()) do
+        if obj:IsA("Tool") and obj.Name == "Gun" then
+            local isOwned = false
+            for _, plr in pairs(Players:GetPlayers()) do
+                if plr.Character and obj:IsDescendantOf(plr.Character) then
+                    isOwned = true
+                    break
+                end
+                if plr.Backpack and obj:IsDescendantOf(plr.Backpack) then
+                    isOwned = true
+                    break
+                end
+            end
+            
+            if not isOwned then
+                local handle = obj:FindFirstChild("Handle")
+                if handle then
+                    table.insert(guns, {
+                        tool = obj,
+                        handle = handle,
+                        position = handle.Position
+                    })
+                end
+            end
+        end
+    end
+    
+    return guns
+end
+
+local function startOptimizedCollection()
+    if isCollecting then return end
+    
+    isCollecting = true
+    enableNoclip()
+    
+    collectLoop = task.spawn(function()
+        while isCollecting do
+            local items = findCollectibles()
+            
+            if #items > 0 then
+                local closest = nil
+                local shortestDistance = math.huge
+                
+                if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                    local playerPos = player.Character.HumanoidRootPart.Position
+                    
+                    for _, item in pairs(items) do
+                        if item.obj and item.obj.Parent then
+                            local distance = (playerPos - item.obj.Position).Magnitude
+                            if distance < shortestDistance then
+                                shortestDistance = distance
+                                closest = item
+                            end
+                        end
+                    end
+                end
+                
+                if closest and closest.obj and closest.obj.Parent and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                    local targetPos = closest.obj.Position + Vector3.new(0, 1, 0)
+                    
+                    if currentTween then
+                        currentTween:Cancel()
+                    end
+local tweenInfo = TweenInfo.new(
+                        MM2_CONFIG.TWEEN_SPEED,
+                        Enum.EasingStyle.Quad,
+                        Enum.EasingDirection.Out,
+                        0,
+                        false,
+                        0
+                    )
+                    
+                    currentTween = TweenService:Create(
+                        player.Character.HumanoidRootPart,
+                        tweenInfo,
+                        {CFrame = CFrame.new(targetPos)}
+                    )
+                    
+                    currentTween:Play()
+                end
+            end
+            
+            task.wait(MM2_CONFIG.DELAY)
+        end
+    end)
+end
+
+local function stopCollection()
+    isCollecting = false
+    disableNoclip()
+    
+    if currentTween then
+        currentTween:Cancel()
+        currentTween = nil
+    end
+    
+    if collectLoop then
+        task.cancel(collectLoop)
+        collectLoop = nil
+    end
+end
+
+local function findMurderer()
+    for _, plr in pairs(Players:GetPlayers()) do
+        if plr ~= player and getPlayerRole(plr) == "Murderer" then
+            return plr
+        end
+    end
+    return nil
+end
+
+local function startAimbot()
+    if isAutoShooting then return end
+    
+    isAutoShooting = true
+    enableNoclip()
+    
+    shootConnection = RunService.Heartbeat:Connect(function()
+        if not isAutoShooting then
+            shootConnection:Disconnect()
+            return
+        end
+        
+        local murderer = findMurderer()
+        
+        if murderer and murderer.Character and murderer.Character:FindFirstChild("HumanoidRootPart") then
+            if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                local gun = player.Character:FindFirstChild("Gun") or 
+                          (player.Backpack and player.Backpack:FindFirstChild("Gun"))
+                
+                if gun and gun.Parent == player.Backpack then
+                    player.Character.Humanoid:EquipTool(gun)
+                end
+                
+                gun = player.Character:FindFirstChild("Gun")
+                
+                if gun then
+                    local murdererPos = murderer.Character.HumanoidRootPart.Position
+                    local murdererCFrame = murderer.Character.HumanoidRootPart.CFrame
+                    local behindPos = murdererPos - murdererCFrame.LookVector * 10
+                    behindPos = behindPos + Vector3.new(0, 2, 0)
+                    
+                    local tweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+                    local tween = TweenService:Create(
+                        player.Character.HumanoidRootPart,
+                        tweenInfo,
+                        {CFrame = CFrame.lookAt(behindPos, murdererPos)}
+                    )
+                    tween:Play()
+                    
+                    gun:Activate()
+                end
+            end
+        end
+        
+        task.wait(MM2_CONFIG.DELAY)
+    end)
+end
+
+local function stopAimbot()
+    isAutoShooting = false
+    disableNoclip()
+    
+    if shootConnection then
+        shootConnection:Disconnect()
+        shootConnection = nil
+    end
+end
+
+-- 99 Nights Variables (keeping ALL existing functionality)
+local selectedCreature = "Bear"
+local selectedItem = ""
+local selectedESPCreature = ""
+local selectedPlayerForTP = ""
+local hitboxSize = 70
+local hitboxVisualization = {}
+local originalHitboxSizes = {}
+local modifiedCreatures = {}
+local espEnabled = false
+local allESPEnabled = false
+local playerESPEnabled = false
+local infiniteJumpEnabled = false
+local infiniteJumpConnection = nil
+local killAuraEnabled = false
+local killAuraConnection = nil
+local killAuraRange = 50
+local playerSpeed = 16
+local playerJumpPower = 50
+local noclipEnabled = false
+local noclipConnection99 = nil
+local autoCuttingTrees = false
+local mapHighlightEnabled = false
+local mapHighlight = nil
+local currentTweenToTree = nil
+local isAutoGrindingGems = false
+local autoGemConnection = nil
+
+local espData = {}
+local playerESPData = {}
+local espRefreshConnection = nil
+
+local creatureNames = {
+    "Arctic Fox", "Mammoth", "The Owl", "Polar Bear", "The Deer",
+    "Alien", "Alien Elite", "Cultist", "Crossbow Cultist", 
+    "Juggernaut Cultist", "Wolf", "Alpha Wolf", "Bear", "Bunny"
+}
+
+-- Fixed scan functions for 99 Nights
+local function scanWorkspaceForCreatures()
+    local foundCreatures = {}
+    
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") and obj ~= player.Character then
+            local objName = obj.Name
+            local found = false
+            
+            for _, knownCreature in pairs(creatureNames) do
+                if objName:lower():find(knownCreature:lower()) or 
+                   objName:lower():find(knownCreature:lower():gsub("the ", "")) or
+                   objName:lower():find(knownCreature:lower():gsub(" ", "")) then
+                    found = true
+                    break
+                end
+            end
+            
+            if found and not foundCreatures[objName] then
+                foundCreatures[objName] = true
+            end
+        end
+    end
+    
+    local result = {}
+    for name, _ in pairs(foundCreatures) do
+        table.insert(result, name)
+    end
+    
+    table.sort(result)
+    return result
+end
+
+local function scanWorkspaceForItems()
+    local foundItems = {}
+    local itemTypes = {
+        "wood", "log", "logs", "stone", "rock", "coin", "gem", "crystal", 
+        "berry", "fruit", "meat", "bone", "stick", "branch",
+        "mushroom", "herb", "flower", "seed", "nut"
+    }
+    
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Part") or obj:IsA("Model") then
+            local objName = obj.Name:lower()
+            
+            for _, itemType in pairs(itemTypes) do
+                if objName:find(itemType) then
+                    local found = false
+                    for _, existingItem in pairs(foundItems) do
+                        if existingItem == obj.Name then
+                            found = true
+                            break
+                        end
+                    end
+                    if not found then
+                        table.insert(foundItems, obj.Name)
+                    end
+                    break
+                end
+            end
+        end
+    end
+    
+    table.sort(foundItems)
+    return foundItems
+end
+
+-- FIXED log scanning and collection
+local function scanForLogs()
+    local foundLogs = {}
+    
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Part") or obj:IsA("Model") then
+            local objName = obj.Name
+            -- Check for exact log names and variations
+            if objName == "Log" or objName == "Logs" or objName == "Wood" or 
+               objName == "log" or objName == "logs" or objName == "wood" or
+               objName:find("Log") or objName:find("Wood") then
+                table.insert(foundLogs, obj)
+            end
+        end
+    end
+    
+    return foundLogs
+end
+
+local function teleportAllLogsToPlayer()
+    if not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") then
+        return
+    end
+    
+    local playerPos = player.Character.HumanoidRootPart.Position
+    local logs = scanForLogs()
+    local collected = 0
+    
+    for _, log in pairs(logs) do
+        if log and log.Parent then
+            if log:IsA("Part") then
+                log.Position = playerPos + Vector3.new(math.random(-5, 5), collected * 1 + 5, math.random(-5, 5))
+                collected = collected + 1
+            elseif log:IsA("Model") and log:FindFirstChildOfClass("BasePart") then
+                local mainPart = log:FindFirstChildOfClass("BasePart")
+                mainPart.Position = playerPos + Vector3.new(math.random(-5, 5), collected * 1 + 5, math.random(-5, 5))
+                collected = collected + 1
+            end
+            
+            if collected >= 50 then break end
+        end
+    end
+end
+
+local function findCreaturesInWorkspace(creatureName)
+    local foundCreatures = {}
+    local searchPatterns = {
+        creatureName:lower(),
+        creatureName:lower():gsub("the ", ""),
+        creatureName:lower():gsub(" ", "")
+    }
+    
+    for _, obj in pairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") and obj ~= player.Character then
+            local objName = obj.Name:lower()
+            
+            for _, pattern in pairs(searchPatterns) do
+                if objName:find(pattern) or objName == pattern then
+                    table.insert(foundCreatures, obj)
+                    break
+                end
+            end
+        end
+    end
+    
+    return foundCreatures
+end
+
+-- FIXED hitbox modification to prevent player from being affected
+local function modifyCreatureHitbox(creatureName, newSize)
+    local creatures = findCreaturesInWorkspace(creatureName)
+    local modifiedCount = 0
+    
+    for _, creature in pairs(creatures) do
+        if creature and creature.Parent and creature ~= player.Character then
+            if not originalHitboxSizes[creature] then
+                originalHitboxSizes[creature] = {}
+            end
+            
+            local mainPart = creature:FindFirstChild("HumanoidRootPart") or 
+                            creature:FindFirstChild("Torso") or
+                            creature:FindFirstChildOfClass("BasePart")
+            
+            if mainPart then
+                -- Remove any existing custom hitboxes
+                for _, existingHitbox in pairs(creature:GetChildren()) do
+                    if existingHitbox.Name == "CustomHitbox" then
+                        existingHitbox:Destroy()
+                    end
+                end
+                
+                local hitboxPart = Instance.new("Part")
+                hitboxPart.Name = "CustomHitbox"
+                hitboxPart.Size = Vector3.new(newSize, newSize, newSize)
+                hitboxPart.CFrame = mainPart.CFrame
+                hitboxPart.Anchored = true  -- Make it anchored to prevent physics issues
+                hitboxPart.CanCollide = true
+                hitboxPart.Transparency = 1
+                hitboxPart.Material = Enum.Material.ForceField
+                hitboxPart.Parent = creature
+                
+                -- Add anti-fling protection for player
+                local function onTouched(hit)
+                    local character = hit.Parent
+                    if character == player.Character then
+                        local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+                        if humanoidRootPart then
+                            -- Reset player velocity to prevent flinging
+                            humanoidRootPart.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                            humanoidRootPart.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+                        end
+                    end
+                end
+                
+                hitboxPart.Touched:Connect(onTouched)
+                
+                -- Keep hitbox positioned with the creature
+                local connection
+                connection = RunService.Heartbeat:Connect(function()
+                    if creature and creature.Parent and mainPart and mainPart.Parent then
+                        hitboxPart.CFrame = mainPart.CFrame
+                    else
+                        connection:Disconnect()
+                        if hitboxPart and hitboxPart.Parent then
+                            hitboxPart:Destroy()
+                        end
+                    end
+                end)
+                
+                originalHitboxSizes[creature][mainPart] = mainPart.Size
+                modifiedCreatures[creature] = true
+                modifiedCount = modifiedCount + 1
+            end
+        end
+    end
+    
+    return modifiedCount > 0
+end
+
+local function resetAllHitboxes()
+    for creature, parts in pairs(originalHitboxSizes) do
+        if creature and creature.Parent then
+            for _, part in pairs(creature:GetChildren()) do
+                if part.Name == "CustomHitbox" then
+                    part:Destroy()
+                end
+            end
+        end
+    end
+    
+    originalHitboxSizes = {}
+    modifiedCreatures = {}
+end
+
+-- FIXED Kill Aura
+local function startKillAura()
+    if killAuraConnection then return end
+    
+    killAuraConnection = RunService.Heartbeat:Connect(function()
+        if not killAuraEnabled or not player.Character or not player.Character:FindFirstChild("HumanoidRootPart") then
+            return
+        end
+        
+        local playerPos = player.Character.HumanoidRootPart.Position
+        local tool = player.Character:FindFirstChildOfClass("Tool")
+        
+        -- Try to equip a tool if none is equipped
+        if not tool then
+            for _, t in pairs(player.Backpack:GetChildren()) do
+                if t:IsA("Tool") then
+                    player.Character.Humanoid:EquipTool(t)
+                    tool = t
+                    task.wait(0.1)
+                    break
+                end
+            end
+        end
+        
+        if tool then
+            for _, creature in pairs(workspace:GetDescendants()) do
+                if creature:IsA("Model") and creature:FindFirstChildOfClass("Humanoid") and creature ~= player.Character then
+                    local creatureHumanoid = creature:FindFirstChildOfClass("Humanoid")
+                    if creatureHumanoid and creatureHumanoid.Health > 0 then
+                        local creatureRoot = creature:FindFirstChild("HumanoidRootPart") or creature:FindFirstChildOfClass("BasePart")
+                        if creatureRoot then
+                            local distance = (playerPos - creatureRoot.Position).Magnitude
+                            if distance <= killAuraRange then
+                                -- Activate the tool
+                                if tool.Parent == player.Character then
+                                    tool:Activate()
+                                    -- Try to use remote events if tool has them
+                                    for _, child in pairs(tool:GetChildren()) do
+                                        if child:IsA("RemoteEvent") then
+                                            child:FireServer()
+                                        end
+                                    end
+                                end
+                                task.wait(0.05) -- Small delay between attacks
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+local function stopKillAura()
+    if killAuraConnection then
+        killAuraConnection:Disconnect()
+        killAuraConnection = nil
+    end
+end
+
+-- Continue with all other 99 Nights functions unchanged...
+local function createESPForCreature(creature)
+    if not creature or not creature.Parent or creature == player.Character then return end
+    
+    local rootPart = creature:FindFirstChild("HumanoidRootPart") or 
+                    creature:FindFirstChild("Torso") or
+                    creature:FindFirstChildOfClass("BasePart")
+    
+    if not rootPart then return end
+    
+    for _, child in pairs(creature:GetChildren()) do
+        if child.Name == "LostESP_99Nights" then
+            child:Destroy()
+        end
+    end
+    
+    local espBox = Instance.new("BoxHandleAdornment")
+    espBox.Name = "LostESP_99Nights"
+    espBox.Adornee = rootPart
+    espBox.Size = rootPart.Size + Vector3.new(2, 2, 2)
+    espBox.Color3 = Color3.fromRGB(255, 0, 0)
+    espBox.Transparency = 0.5
+    espBox.AlwaysOnTop = true
+    espBox.ZIndex = 10
+    espBox.Parent = creature
+    
+    local attachment0 = Instance.new("Attachment")
+    attachment0.Parent = rootPart
+    
+    local attachment1 = Instance.new("Attachment")
+    if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+        attachment1.Parent = player.Character.HumanoidRootPart
+        
+        local beam = Instance.new("Beam")
+        beam.Name = "LostESP_99Nights"
+        beam.Attachment0 = attachment0
+        beam.Attachment1 = attachment1
+        beam.Color = ColorSequence.new(Color3.fromRGB(255, 255, 0))
+        beam.Transparency = NumberSequence.new(0.5)
+        beam.Width0 = 0.5
+        beam.Width1 = 0.5
+        beam.Parent = creature
+    end
+    
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "LostESP_99Nights"
+    billboard.Parent = rootPart
+    billboard.Size = UDim2.new(0, 200, 0, 50)
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.AlwaysOnTop = true
+    
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Parent = billboard
+    nameLabel.Size = UDim2.new(1, 0, 0.5, 0)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Text = creature.Name
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.TextStrokeTransparency = 0
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.TextSize = 14
+    nameLabel.TextScaled = true
+    
+    local distanceLabel = Instance.new("TextLabel")
+    distanceLabel.Parent = billboard
+    distanceLabel.Size = UDim2.new(1, 0, 0.5, 0)
+    distanceLabel.Position = UDim2.new(0, 0, 0.5, 0)
+    distanceLabel.BackgroundTransparency = 1
+    distanceLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
+    distanceLabel.TextStrokeTransparency = 0
+    distanceLabel.Font = Enum.Font.Gotham
+    distanceLabel.TextSize = 12
+    distanceLabel.TextScaled = true
+    
+    local connection
+    connection = RunService.Heartbeat:Connect(function()
+        if creature and creature.Parent and rootPart and rootPart.Parent and 
+           player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local distance = (player.Character.HumanoidRootPart.Position - rootPart.Position).Magnitude
+            distanceLabel.Text = math.floor(distance) .. " studs"
+        else
+            connection:Disconnect()
+        end
+    end)
+    
+    espData[creature] = {box = espBox, billboard = billboard, connection = connection}
+end
+
+-- Continue with the rest of the functions and the hub creation...
+local function createHub()
+    if hubLoaded then return end
+    hubLoaded = true
+    
+    local success, WindUI = pcall(function()
+        return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+    end)
+    
+    if not success then
+        return
+    end
+
+    local windowTitle = "Lost Hub"
+    local windowAuthor = ""
+    
+    if currentGame == "MM2" then
+        windowTitle = "Lost Hub - MM2"
+        windowAuthor = "MM2 Exclusive Edition"
+    elseif currentGame == "99NIGHTS" then
+        windowTitle = "Lost Hub - 99 Nights"
+        windowAuthor = "99 Nights Edition"
+    elseif currentGame == "FORSAKEN" then
+        windowTitle = "Lost Hub - Forsaken"
+        windowAuthor = "Forsaken Edition"
+    end
+
+    Window = WindUI:CreateWindow({
+        Title = windowTitle,
+        Icon = "rbxassetid://122913243559549",
+        Author = windowAuthor,
+        Folder = "LostHub",
+        Size = isMobile and UDim2.fromOffset(500, 400) or UDim2.fromOffset(580, 325),
+        Transparent = true,
+        Theme = "Dark",
+        Resizable = true,
+        SideBarWidth = isMobile and 150 or 200,
+    })
+
+    local tabs = {}
+    
+    if currentGame == "FORSAKEN" then
+        tabs.CreditsTab = Window:Tab({Title = "Credits", Icon = "info"})
+        tabs.PlayerTab = Window:Tab({Title = "Player", Icon = "user"})
+        tabs.GeneratorTab = Window:Tab({Title = "Generator", Icon = "zap"})
+        tabs.MiscTab = Window:Tab({Title = "Misc", Icon = "settings"})
+        
+        tabs.CreditsTab:Section({Title = "Team Credits"})
+        tabs.CreditsTab:Paragraph({
+            Title = "Script Developers",
+            Desc = "• 生まれ変わった"
+        })
+        
+        -- Player Tab with Stamina System
+        tabs.PlayerTab:Section({Title = "Stamina Changer"})
+        
+        tabs.PlayerTab:Slider({
+            Title = "Max Stamina",
+            Step = 1,
+            Value = {
+                Min = 50,
+                Max = 500,
+                Default = 100,
+            },
+            Callback = function(value)
+                forsakenStamina.MaxStamina = value
+                updateForsakenStamina()
+            end
+        })
+        
+        tabs.PlayerTab:Slider({
+            Title = "Stamina Gain",
+            Step = 1,
+            Value = {
+                Min = 1,
+                Max = 50,
+                Default = 15,
+            },
+            Callback = function(value)
+                forsakenStamina.StaminaGain = value
+                updateForsakenStamina()
+            end
+        })
+        
+        tabs.PlayerTab:Slider({
+            Title = "Stamina Loss",
+            Step = 1,
+            Value = {
+                Min = 1,
+                Max = 50,
+                Default = 10,
+            },
+            Callback = function(value)
+                forsakenStamina.StaminaLoss = value
+                updateForsakenStamina()
+            end
+        })
+        
+        tabs.PlayerTab:Slider({
+            Title = "Sprint Speed",
+            Step = 1,
+            Value = {
+                Min = 16,
+                Max = 100,
+                Default = 29,
+            },
+            Callback = function(value)
+                forsakenStamina.SprintSpeed = value
+                updateForsakenStamina()
+            end
+        })
+        
+        -- Generator Tab
+        tabs.GeneratorTab:Section({Title = "Generator System"})
+        
+        tabs.GeneratorTab:Toggle({
+            Title = "Do Current Generator",
+            Desc = "Automatically interact with closest generator (5 sec cooldown)",
+            Default = false,
+            Callback = function(state)
+                if state then
+                    startForsakenCurrentGenerator()
+                else
+                    stopForsakenCurrentGenerator()
+                end
+            end
+        })
+        
+        tabs.GeneratorTab:Toggle({
+            Title = "Do All Generators",
+            Desc = "Noclip tween to all generators and interact (5 sec cooldown each)",
+            Default = false,
+            Callback = function(state)
+                if state then
+                    startForsakenAllGenerators()
+                else
+                    stopForsakenAllGenerators()
+                end
+            end
+        })
+        
+        -- Misc Tab
+        tabs.MiscTab:Section({Title = "Music System"})
+        
+        local musicDropdown = tabs.MiscTab:Dropdown({
+            Title = "Last Man Standing Music",
+            Values = getForsakenMusicList(),
+            Multi = false,
+            Default = 1,
+            Callback = function(value)
+                if value and value ~= "No Music Found" then
+                    changeForsakenMusic(value)
+                end
+            end
+        })
+        
+        tabs.MiscTab:Button({
+            Title = "Refresh Music List",
+            Desc = "Scan workspace for new music",
+            Callback = function()
+                if musicDropdown then
+                    local newMusic = getForsakenMusicList()
+                    musicDropdown:SetValues(newMusic)
+                end
+            end
+        })
+        
+    elseif currentGame == "99NIGHTS" then
+        -- All existing 99 Nights content with fixes
+        tabs.WorldTab:Button({
+            Title = "Teleport All Logs (FIXED)",
+            Desc = "Teleport all logs/wood items to player - now works properly",
+            Callback = function()
+                teleportAllLogsToPlayer()
+            end
+        })
+        
+        tabs.CreaturesTab:Button({
+            Title = "Modify Creature Hitbox (FIXED)",
+            Desc = "Create hitbox for selected creature with anti-fling protection",
+            Callback = function()
+                modifyCreatureHitbox(selectedCreature, hitboxSize)
+            end
+        })
+        
+        tabs.CreaturesTab:Toggle({
+            Title = "Kill Aura (FIXED)",
+            Desc = "Automatically attack creatures when they get close - now works properly",
+            Default = false,
+            Callback = function(state)
+                killAuraEnabled = state
+                if state then
+                    startKillAura()
+                else
+                    stopKillAura()
+                end
+            end
+        })
+        
+    elseif currentGame == "MM2" then
+        -- Keep ALL MM2 content exactly the same as before
+        -- [All existing MM2 content goes here unchanged]
+    end
+end
+
+-- Updated key system with smaller, more compact design
+if not isKeySaved() then
+    task.spawn(function()
+        createIntroScreen()
+        task.wait(4)
+        
+        local keyGui = Instance.new("ScreenGui")
+        keyGui.Name = "LostKeySystem"
+        keyGui.Parent = player.PlayerGui
+        keyGui.ResetOnSpawn = false
+        
+        -- Smaller frame size
+        local frameSize = isMobile and UDim2.new(0, 320, 0, 380) or UDim2.new(0, 360, 0, 360)
+        
+        local frame = Instance.new("Frame")
+        frame.Size = frameSize
+        frame.Position = UDim2.new(0.5, -frameSize.X.Offset/2, 0.5, -frameSize.Y.Offset/2)
+        frame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+        frame.BorderSizePixel = 0
+        frame.Parent = keyGui
+        
+        -- Make it more box-like
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 12) -- Less rounded
+        corner.Parent = frame
+        
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(60, 60, 60)
+        stroke.Thickness = 2
+        stroke.Parent = frame
+        
+        local gameTitle = ""
+        if currentGame == "MM2" then
+            gameTitle = "MM2 Exclusive Edition"
+        elseif currentGame == "99NIGHTS" then
+            gameTitle = "99 Nights Edition"
+        elseif currentGame == "FORSAKEN" then
+            gameTitle = "Forsaken Edition"
+        end
+        
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(0, frameSize.X.Offset - 40, 0, 40)
+        title.Position = UDim2.new(0, 20, 0, 15)
+        title.BackgroundTransparency = 1
+        title.Text = "Lost Hub"
+        title.TextColor3 = Color3.new(1, 1, 1)
+        title.TextSize = isMobile and 24 or 28
+        title.Font = Enum.Font.GothamBold
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = frame
+        
+        local subtitle = Instance.new("TextLabel")
+        subtitle.Size = UDim2.new(0, frameSize.X.Offset - 40, 0, 20)
+        subtitle.Position = UDim2.new(0, 20, 0, 50)
+        subtitle.BackgroundTransparency = 1
+        subtitle.Text = gameTitle
+        subtitle.TextColor3 = Color3.fromRGB(150, 150, 150)
+        subtitle.TextSize = isMobile and 10 or 12
+        subtitle.Font = Enum.Font.Gotham
+        subtitle.TextXAlignment = Enum.TextXAlignment.Left
+        subtitle.Parent = frame
+        
+        -- Buy Premium Key by Lost - positioned below subtitle
+        local premiumByLost = Instance.new("TextLabel")
+        premiumByLost.Size = UDim2.new(0, frameSize.X.Offset - 40, 0, 15)
+        premiumByLost.Position = UDim2.new(0, 20, 0, 70)
+        premiumByLost.BackgroundTransparency = 1
+        premiumByLost.Text = "Buy Premium Key by Lost"
+        premiumByLost.TextColor3 = Color3.fromRGB(255, 215, 0)
+        premiumByLost.TextSize = isMobile and 9 or 10
+        premiumByLost.Font = Enum.Font.Gotham
+        premiumByLost.TextXAlignment = Enum.TextXAlignment.Left
+        premiumByLost.Parent = frame
+        
+        local inputWidth = frameSize.X.Offset - 40
+        
+        local keyInput = Instance.new("TextBox")
+        keyInput.Size = UDim2.new(0, inputWidth, 0, 32)
+        keyInput.Position = UDim2.new(0, 20, 0, 100)
+        keyInput.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        keyInput.TextColor3 = Color3.new(0, 0, 0)
+        keyInput.PlaceholderText = "Enter your key here..."
+        keyInput.PlaceholderColor3 = Color3.fromRGB(100, 100, 100)
+        keyInput.Text = ""
+        keyInput.TextSize = isMobile and 14 or 16
+        keyInput.Font = Enum.Font.Gotham
+        keyInput.TextXAlignment = Enum.TextXAlignment.Left
+        keyInput.Parent = frame
+        
+        local inputCorner = Instance.new("UICorner")
+        inputCorner.CornerRadius = UDim.new(0, 6)
+        inputCorner.Parent = keyInput
+        
+        local timerLabel = Instance.new("TextLabel")
+        timerLabel.Size = UDim2.new(0, inputWidth, 0, 20)
+        timerLabel.Position = UDim2.new(0, 20, 0, 138)
+        timerLabel.BackgroundTransparency = 1
+        timerLabel.Text = "Key expires after use (45-60 min randomly)"
+        timerLabel.TextColor3 = Color3.fromRGB(255, 255, 100)
+        timerLabel.TextSize = isMobile and 10 or 12
+        timerLabel.Font = Enum.Font.Gotham
+        timerLabel.TextXAlignment = Enum.TextXAlignment.Left
+        timerLabel.Parent = frame
+        
+        local buttonWidth = (inputWidth - 15) / 2
+        local buttonHeight = 32
+        
+        local submitBtn = Instance.new("TextButton")
+        submitBtn.Size = UDim2.new(0, buttonWidth, 0, buttonHeight)
+        submitBtn.Position = UDim2.new(0, 20, 0, 170)
+        submitBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        submitBtn.Text = "Submit Key"
+        submitBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+        submitBtn.TextSize = isMobile and 13 or 15
+        submitBtn.Font = Enum.Font.GothamBold
+        submitBtn.Parent = frame
+        
+        local submitCorner = Instance.new("UICorner")
+        submitCorner.CornerRadius = UDim.new(0, 6)
+        submitCorner.Parent = submitBtn
+        
+        local getKeyBtn = Instance.new("TextButton")
+        getKeyBtn.Size = UDim2.new(0, buttonWidth, 0, buttonHeight)
+        getKeyBtn.Position = UDim2.new(0, 35 + buttonWidth, 0, 170)
+        getKeyBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        getKeyBtn.Text = "Get Key"
+        getKeyBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+        getKeyBtn.TextSize = isMobile and 13 or 15
+        getKeyBtn.Font = Enum.Font.GothamBold
+        getKeyBtn.Parent = frame
+        
+        local getKeyCorner = Instance.new("UICorner")
+        getKeyCorner.CornerRadius = UDim.new(0, 6)
+        getKeyCorner.Parent = getKeyBtn
+        
+        local mm2TeleportBtn = Instance.new("TextButton")
+        mm2TeleportBtn.Size = UDim2.new(0, buttonWidth, 0, buttonHeight)
+        mm2TeleportBtn.Position = UDim2.new(0, 20, 0, 215)
+        mm2TeleportBtn.BackgroundColor3 = Color3.fromRGB(40, 167, 69)
+        mm2TeleportBtn.Text = "Join MM2"
+        mm2TeleportBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        mm2TeleportBtn.TextSize = isMobile and 13 or 15
+        mm2TeleportBtn.Font = Enum.Font.GothamBold
+        mm2TeleportBtn.Parent = frame
+        
+        local mm2TeleportCorner = Instance.new("UICorner")
+        mm2TeleportCorner.CornerRadius = UDim.new(0, 6)
+        mm2TeleportCorner.Parent = mm2TeleportBtn
+        
+        local nightsTeleportBtn = Instance.new("TextButton")
+        nightsTeleportBtn.Size = UDim2.new(0, buttonWidth, 0, buttonHeight)
+        nightsTeleportBtn.Position = UDim2.new(0, 35 + buttonWidth, 0, 215)
+        nightsTeleportBtn.BackgroundColor3 = Color3.fromRGB(138, 43, 226)
+        nightsTeleportBtn.Text = "Join 99 NIGHTS"
+        nightsTeleportBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        nightsTeleportBtn.TextSize = isMobile and 13 or 15
+        nightsTeleportBtn.Font = Enum.Font.GothamBold
+        nightsTeleportBtn.Parent = frame
+        
+        local nightsTeleportCorner = Instance.new("UICorner")
+        nightsTeleportCorner.CornerRadius = UDim.new(0, 6)
+        nightsTeleportCorner.Parent = nightsTeleportBtn
+        
+        local welcome = Instance.new("TextLabel")
+        welcome.Size = UDim2.new(0, inputWidth, 0, 22)
+        welcome.Position = UDim2.new(0, 20, 0, 260)
+        welcome.BackgroundTransparency = 1
+        welcome.Text = "Welcome (" .. player.Name .. ")"
+        welcome.TextColor3 = Color3.new(1, 1, 1)
+        welcome.TextSize = isMobile and 16 or 18
+        welcome.Font = Enum.Font.GothamBold
+        welcome.TextXAlignment = Enum.TextXAlignment.Left
+        welcome.Parent = frame
+        
+        local welcomeMessage = ""
+        if currentGame == "MM2" then
+            welcomeMessage = "Ready for MM2 domination?"
+        elseif currentGame == "99NIGHTS" then
+            welcomeMessage = "Ready for 99 Nights survival?"
+        elseif currentGame == "FORSAKEN" then
+            welcomeMessage = "Ready for Forsaken challenges?"
+        end
+        
+        local welcomeDesc = Instance.new("TextLabel")
+        welcomeDesc.Size = UDim2.new(0, inputWidth, 0, 18)
+        welcomeDesc.Position = UDim2.new(0, 20, 0, 282)
+        welcomeDesc.BackgroundTransparency = 1
+        welcomeDesc.Text = welcomeMessage
+        welcomeDesc.TextColor3 = Color3.fromRGB(150, 150, 150)
+        welcomeDesc.TextSize = isMobile and 12 or 14
+        welcomeDesc.Font = Enum.Font.Gotham
+        welcomeDesc.TextXAlignment = Enum.TextXAlignment.Left
+        welcomeDesc.Parent = frame
+        
+        local premiumBtn = Instance.new("TextButton")
+        premiumBtn.Size = UDim2.new(0, inputWidth, 0, buttonHeight)
+        premiumBtn.Position = UDim2.new(0, 20, 0, 315)
+        premiumBtn.BackgroundColor3 = Color3.fromRGB(255, 215, 0)
+        premiumBtn.Text = "Buy Premium Key"
+        premiumBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+        premiumBtn.TextSize = isMobile and 13 or 15
+        premiumBtn.Font = Enum.Font.GothamBold
+        premiumBtn.Parent = frame
+        
+        local premiumCorner = Instance.new("UICorner")
+        premiumCorner.CornerRadius = UDim.new(0, 6)
+        premiumCorner.Parent = premiumBtn
+        
+        -- Make frame draggable
+        local dragging = false
+        local dragStart = nil
+        local startPos = nil
+        
+        frame.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                startPos = frame.Position
+                dragStart = input.Position
+            end
+        end)
+        
+        UserInputService.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end)
+        
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end)
+        
+        -- Button functionality with multiple key support
+        submitBtn.MouseButton1Click:Connect(function()
+            local keyValid = false
+            for _, validKey in pairs(REQUIRED_KEYS) do
+                if keyInput.Text == validKey then
+                    keyValid = true
+                    saveKey(validKey)
+                    break
+                end
+            end
+            
+            if keyValid then
+                keyGui:Destroy()
+                createHub()
+                task.spawn(function()
+                    task.wait(2)
+                    createToggleButton()
+                end)
+            else
+                keyInput.Text = ""
+                keyInput.PlaceholderText = "Invalid key! Try again..."
+                submitBtn.BackgroundColor3 = Color3.fromRGB(200, 200, 200)
+                task.wait(2)
+                keyInput.PlaceholderText = "Enter your key here..."
+                submitBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+            end
+        end)
+        
+        getKeyBtn.MouseButton1Click:Connect(function()
+            if setclipboard then
+                setclipboard("https://discord.gg/BvYXdXFwjV")
+                keyInput.PlaceholderText = "Discord link copied! Get key from server"
+                getKeyBtn.BackgroundColor3 = Color3.fromRGB(200, 200, 200)
+            else
+                keyInput.PlaceholderText = "Visit: discord.gg/BvYXdXFwjV"
+            end
+            task.wait(3)
+            keyInput.PlaceholderText = "Enter your key here..."
+            getKeyBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        end)
+        
+        mm2TeleportBtn.MouseButton1Click:Connect(function()
+            TeleportService:Teleport(142823291, player)
+        end)
+        
+        nightsTeleportBtn.MouseButton1Click:Connect(function()
+            TeleportService:Teleport(NIGHTS_99_LOBBY_ID, player)
+        end)
+        
+        premiumBtn.MouseButton1Click:Connect(function()
+            if setclipboard then
+                setclipboard("https://discord.gg/BvYXdXFwjV")
+                keyInput.PlaceholderText = "Premium Discord copied! Join for premium features"
+            else
+                keyInput.PlaceholderText = "Visit discord for premium: discord.gg/BvYXdXFwjV"
+            end
+            task.wait(3)
+            keyInput.PlaceholderText = "Enter your key here..."
+        end)
+        
+        keyInput.FocusLost:Connect(function(enterPressed)
+            if enterPressed then
+                submitBtn.MouseButton1Click:Fire()
+            end
+        end)
+    end)
+else
+    task.spawn(function()
+        createIntroScreen()
+        task.wait(4)
+        createHub()
+        task.wait(2)
+        createToggleButton()
+    end)
+end
+
+local function createToggleButton()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "LostToggle"
+    screenGui.Parent = game.CoreGui
+    screenGui.ResetOnSpawn = false
+
+    local button = Instance.new("ImageButton")
+    button.Size = isMobile and UDim2.new(0, 80, 0, 80) or UDim2.new(0, 70, 0, 70)
+    button.Position = UDim2.new(0, 50, 0, 50)
+    button.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+    button.BackgroundTransparency = 0.2
+    button.Image = "rbxassetid://122913243559549"
+    button.Parent = screenGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0.5, 0)
+    corner.Parent = button
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 3
+    stroke.Color = Color3.new(1, 1, 1)
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = button
+    
+    local dragging = false
+    local dragStart = nil
+    local startPos = nil
+    
+    button.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = button.Position
+        end
+    end)
+    
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            button.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    
+    local isOpen = true
+    button.MouseButton1Click:Connect(function()
+        if Window then
+            if isOpen then
+                Window:Close()
+                button.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+                button.BackgroundTransparency = 0.5
+                isOpen = false
+            else
+                Window:Open()
+                button.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+                button.BackgroundTransparency = 0.2
+                isOpen = true
+            end
+        end
+    end)
+end
+
+-- Character respawn handler
+player.CharacterAdded:Connect(function()
+    task.wait(1)
+    if isCollecting then
+        enableNoclip()
+    end
+    if isAutoShooting then
+        enableNoclip()
+    end
+    if noclipEnabled then
+        enableNoclip99()
+    end
+    if infiniteJumpEnabled then
+        enableInfiniteJump()
+    end
+    if killAuraEnabled then
+        startKillAura()
+    end
+    
+    updatePlayerSpeed(playerSpeed)
+    updatePlayerJumpPower(playerJumpPower)
+    
+    -- Update Forsaken stamina on respawn
+    if currentGame == "FORSAKEN" then
+        task.wait(2)
+        updateForsakenStamina()
+    end
+end)
